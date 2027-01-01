@@ -1,0 +1,14 @@
+[package]
+name = "workflow-replay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Runs the shell steps of a repository's GitHub workflows on one machine"
+
+# Kept apart from the parity controller, which never runs target repository code.
+[workspace]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
