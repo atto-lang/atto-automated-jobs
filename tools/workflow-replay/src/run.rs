@@ -1,6 +1,7 @@
 //! Runs planned jobs one after another in a single checkout.
 
 use crate::expr::{expand, should_run, Context};
+use crate::java;
 use crate::plan::{job_id, text};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,8 @@ pub struct Options {
     pub strict: bool,
     /// No step may take longer, whatever its job allows.
     pub step_minutes: u64,
+    /// The installed Java versions by name, such as `temurin-25`.
+    pub jdks: Vec<(String, String)>,
     /// A Markdown table with one row per job is added to this file.
     pub summary: Option<String>,
 }
@@ -152,7 +155,8 @@ fn missing_action(job: &Value, known: &mut HashMap<String, Result<(), String>>) 
 fn starts(job: &Value, opt: &Options, unknown: &mut Vec<String>) -> bool {
     let ctx = Context {
         matrix: &job["matrix"],
-        env: &HashMap::new(),
+        env: &env::vars().collect(),
+        outputs: &HashMap::new(),
         sha: &opt.sha,
         repository: &opt.repository,
         temp: "",
@@ -187,10 +191,15 @@ fn run_job(
     ] {
         vars.insert(key.into(), value.into());
     }
-    let expand_in = |source: &str, vars: &HashMap<String, String>, unknown: &mut Vec<String>| {
+    let mut outputs = HashMap::new();
+    let expand_in = |source: &str,
+                     vars: &HashMap<String, String>,
+                     outputs: &HashMap<_, _>,
+                     unknown: &mut Vec<String>| {
         let ctx = Context {
             matrix: &job["matrix"],
             env: vars,
+            outputs,
             sha: &opt.sha,
             repository: &opt.repository,
             temp: &temp,
@@ -198,7 +207,7 @@ fn run_job(
         expand(source, &ctx, unknown)
     };
     for (key, value) in job["env"].as_object().into_iter().flatten() {
-        let value = expand_in(&text(value), &vars, unknown);
+        let value = expand_in(&text(value), &vars, &outputs, unknown);
         vars.insert(key.clone(), value);
     }
 
@@ -207,6 +216,7 @@ fn run_job(
         let ctx = Context {
             matrix: &job["matrix"],
             env: &vars,
+            outputs: &outputs,
             sha: &opt.sha,
             repository: &opt.repository,
             temp: &temp,
@@ -234,7 +244,10 @@ fn run_job(
         };
         let mut step_vars = vars.clone();
         for (key, value) in step["env"].as_object().into_iter().flatten() {
-            step_vars.insert(key.clone(), expand_in(&text(value), &vars, unknown));
+            step_vars.insert(
+                key.clone(),
+                expand_in(&text(value), &vars, &outputs, unknown),
+            );
         }
         for (key, file) in [
             ("GITHUB_ENV", "env"),
@@ -246,7 +259,7 @@ fn run_job(
             fs::write(&path, "").map_err(|e| format!("{path}: {e}"))?;
             step_vars.insert(key.into(), path);
         }
-        let script = expand_in(&body, &vars, unknown);
+        let script = expand_in(&body, &vars, &outputs, unknown);
 
         let own = |key: &str| {
             if step[key].is_null() {
@@ -265,7 +278,7 @@ fn run_job(
             continue;
         };
         fs::write(file, script).map_err(|e| e.to_string())?;
-        let dir = expand_in(&text(own("wd")), &vars, unknown);
+        let dir = expand_in(&text(own("wd")), &vars, &outputs, unknown);
         let dir = Path::new(src).join(dir);
         let limit = job["timeout"]
             .as_u64()
@@ -291,6 +304,15 @@ fn run_job(
         for line in read(&format!("{control}/env")).lines() {
             if let Some((key, value)) = line.split_once('=') {
                 vars.insert(key.into(), value.into());
+            }
+        }
+        if let Some(id) = step["id"].as_str() {
+            let written = read(&format!("{control}/out"));
+            // A value over several lines is not supported, so the step stays unknown.
+            if !written.lines().any(|line| !line.contains('=')) {
+                let pairs = written.lines().filter_map(|line| line.split_once('='));
+                let pairs = pairs.map(|(k, v)| (k.to_string(), v.to_string()));
+                outputs.insert(id.to_string(), pairs.collect());
             }
         }
         for line in read(&format!("{control}/path"))
@@ -414,7 +436,9 @@ fn action_script(action: &str, with: &Value, opt: &Options) -> Option<Action> {
                 list("-t", "targets")
             )))
         }
-        _ => None,
+        // Without a list of Javas, only a strict run needs to know that one is missing.
+        _ if opt.jdks.is_empty() && !opt.strict => None,
+        _ => java::select(name, with, &opt.jdks).map(Action::Script),
     }
 }
 

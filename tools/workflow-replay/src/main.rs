@@ -10,7 +10,7 @@ workflow-replay plan --source DIR --out FILE [--skip-workflow NAME]...
 workflow-replay run  --plan FILE --source DIR --repository OWNER/NAME --sha COMMIT
                      [--shard I/N] [--only TEXT] [--skip-file FILE] [--budget-minutes M]
                      [--fresh-target] [--disposable-checkout] [--strict] [--summary FILE]
-                     [--step-minutes M]
+                     [--step-minutes M] [--jdk NAME=DIR]...
 workflow-replay finished LOG...      print the jobs that already have a result
 
 `run` deletes every untracked file in DIR, and the steps may install software.
@@ -72,6 +72,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             "--strict",
             "--summary",
             "--step-minutes",
+            "--jdk",
         ],
         _ => return Err(USAGE.into()),
     };
@@ -152,7 +153,17 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         })
     };
     let source = fs::canonicalize(need("--source")?).map_err(|e| e.to_string())?;
+    let jdks = options
+        .iter()
+        .filter(|(name, _)| *name == "--jdk")
+        .map(|(_, v)| {
+            v.split_once('=')
+                .map(|(n, d)| (n.to_string(), d.to_string()))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("--jdk must look like temurin-25=DIR")?;
     let options = run::Options {
+        jdks,
         source: source.display().to_string(),
         repository: need("--repository")?.into(),
         sha: need("--sha")?.into(),

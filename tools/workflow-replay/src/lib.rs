@@ -1,4 +1,5 @@
 pub mod expr;
+pub mod java;
 pub mod plan;
 pub mod run;
 pub mod trigger;

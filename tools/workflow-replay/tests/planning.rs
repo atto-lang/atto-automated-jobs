@@ -42,7 +42,7 @@ fn jobs_that_cannot_be_replayed_are_listed_with_a_reason() {
         skipped: vec![],
         not_started: vec![],
     };
-    let yaml = "on: [push]\nenv: {A: 1, B: 2}\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    env: {B: 3}\n    steps: [{run: 'true', working-directory: d}]\n  mac: {runs-on: macos-15, steps: []}\n  reuse: {uses: ./x.yml}\n  db: {runs-on: ubuntu-24.04, services: {pg: {image: pg}}, steps: []}\n";
+    let yaml = "on: [push]\nenv: {A: 1, B: 2}\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    env: {B: 3}\n    steps: [{run: 'true', working-directory: d}]\n  mac: {runs-on: macos-15, steps: []}\n  arm: {runs-on: '${{ matrix.os }}', strategy: {matrix: {os: [ubuntu-24.04-arm]}}, steps: []}\n  reuse: {uses: ./x.yml}\n  db: {runs-on: ubuntu-24.04, services: {pg: {image: pg}}, steps: []}\n";
     plan::add_workflow(&mut plan, "w.yml", yaml, None).unwrap();
     assert_eq!(plan.jobs.len(), 1);
     assert_eq!(plan.jobs[0]["env"], json!({"A": 1, "B": 3}));
@@ -52,6 +52,7 @@ fn jobs_that_cannot_be_replayed_are_listed_with_a_reason() {
         plan.skipped,
         [
             "w.yml / mac: runs on \"macos-15\"",
+            "w.yml / arm: runs on \"ubuntu-24.04-arm\"",
             "w.yml / reuse: reusable workflow",
             "w.yml / db: needs `services`"
         ]
@@ -67,6 +68,7 @@ fn expressions_and_conditions() {
     let ctx = expr::Context {
         matrix: &matrix,
         env: &env,
+        outputs: &HashMap::new(),
         sha: "abc",
         repository: "o/r",
         temp: "/t",
@@ -130,6 +132,7 @@ fn compound_expressions() {
     let ctx = expr::Context {
         matrix: &matrix,
         env: &env,
+        outputs: &HashMap::new(),
         sha: "abc",
         repository: "o/r",
         temp: "/t",
@@ -142,4 +145,35 @@ fn compound_expressions() {
     let other = "github.event_name != 'pull_request' || runner.os == 'Windows'";
     assert!(!expr::should_run(&json!(other), false, &ctx, &mut unknown));
     assert!(unknown.is_empty());
+}
+
+#[test]
+fn conditions_on_the_branch_of_the_pull_request() {
+    let condition = json!(
+        "(github.event_name == 'pull_request' && github.head_ref == 'a') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/a')"
+    );
+    let decide = |branch: &[&str]| {
+        let env: HashMap<String, String> = branch
+            .iter()
+            .map(|b| ("GITHUB_HEAD_REF".into(), b.to_string()))
+            .collect();
+        let ctx = expr::Context {
+            matrix: &json!({}),
+            env: &env,
+            outputs: &HashMap::new(),
+            sha: "abc",
+            repository: "o/r",
+            temp: "/t",
+        };
+        let mut unknown = vec![];
+        let run = expr::should_run(&condition, false, &ctx, &mut unknown);
+        let grouped =
+            json!("(github.sha == 'x' || github.sha == 'abc') && github.sha != 'a && (b'");
+        assert!(expr::should_run(&grouped, false, &ctx, &mut vec![]));
+        (run, unknown.is_empty())
+    };
+    assert_eq!(decide(&["a"]), (true, true));
+    assert_eq!(decide(&["b"]), (false, true));
+    // Without the branch the answer is unknown, and the tool has to say so.
+    assert_eq!(decide(&[]), (false, false));
 }
