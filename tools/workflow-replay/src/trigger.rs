@@ -9,6 +9,9 @@ pub struct PullRequest<'a> {
     pub base: &'a str,
     /// The paths it changes.
     pub changed: &'a [String],
+    /// Only workflows whose `branches` filter selects the base. Such a filter with a
+    /// branch that does not exist holds a workflow back for the combined check.
+    pub held: bool,
 }
 
 /// An unknown filter is an error,
@@ -17,9 +20,9 @@ pub fn starts(workflow: &Value, request: PullRequest) -> Result<bool, String> {
     let changed = request.changed;
     let on = workflow.get("on").ok_or("no `on`")?;
     let filters = match on {
-        Value::String(event) => return Ok(event == "pull_request"),
+        Value::String(event) => return Ok(!request.held && event == "pull_request"),
         Value::Sequence(events) => {
-            return Ok(events.iter().any(|e| e.as_str() == Some("pull_request")))
+            return Ok(!request.held && events.iter().any(|e| e.as_str() == Some("pull_request")))
         }
         _ => match on.get("pull_request") {
             None => return Ok(false),
@@ -61,10 +64,10 @@ pub fn starts(workflow: &Value, request: PullRequest) -> Result<bool, String> {
             return Ok(false);
         }
     }
-    if let Some(branches) = list("branches")? {
-        if !selected(&branches, request.base) {
-            return Ok(false);
-        }
+    match list("branches")? {
+        Some(branches) if !selected(&branches, request.base) => return Ok(false),
+        None if request.held => return Ok(false),
+        _ => {}
     }
     if let Some(paths) = list("paths")? {
         return Ok(changed.iter().any(|file| selected(&paths, file)));
@@ -109,13 +112,18 @@ mod tests {
     use super::*;
 
     fn run(on: &str, changed: &[&str]) -> Result<bool, String> {
+        run_for(on, changed, "main", false)
+    }
+
+    fn run_for(on: &str, changed: &[&str], base: &str, held: bool) -> Result<bool, String> {
         let yaml = serde_yaml_ng::from_str(&format!("on: {on}")).unwrap();
         let changed: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
         starts(
             &yaml,
             PullRequest {
-                base: "main",
+                base,
                 changed: &changed,
+                held,
             },
         )
     }
@@ -135,6 +143,25 @@ mod tests {
         let ignore = "{pull_request: {paths-ignore: ['docs/**']}}";
         assert_eq!(run(ignore, &["docs/a.md"]), Ok(false));
         assert_eq!(run(ignore, &["docs/a.md", "b"]), Ok(true));
+    }
+
+    #[test]
+    fn held_workflows_run_only_in_the_combined_check() {
+        let held = "{pull_request: {branches: [combined-check], paths: ['src/**']}}";
+        assert_eq!(run(held, &["src/a"]), Ok(false));
+        let combined = |on: &str, file: &str| run_for(on, &[file], "combined-check", true);
+        assert_eq!(combined(held, "src/a"), Ok(true));
+        assert_eq!(combined(held, "docs/a"), Ok(false));
+        // GitHub starts these itself.
+        for on in [
+            "pull_request",
+            "[push, pull_request]",
+            "{pull_request: }",
+            "{pull_request: {paths: ['src/**']}}",
+            "{pull_request: {branches: [main]}}",
+        ] {
+            assert_eq!(combined(on, "src/a"), Ok(false), "{on}");
+        }
     }
 
     #[test]
