@@ -139,7 +139,7 @@ jobs:
         "sees_no",
     ]);
     assert!(!repo.join("target").exists());
-    let (_, out) = run(&["--disposable-checkout", "--shard", "1/4"]);
+    let (_, out) = run(&["--disposable-checkout", "--shard", "1/5"]);
     assert!(
         out.contains("w.yml / sees_no_leftovers") && out.contains("SUMMARY pass=1 fail=0"),
         "{out}"
