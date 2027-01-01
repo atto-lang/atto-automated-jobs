@@ -73,6 +73,7 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
             }
             if failure.is_none() {
                 failure = run_job(job, opt, &mut unknown)?;
+                stop_leftovers(&id);
             }
         } else if unknown.is_empty() {
             println!("SKIP {id} :: {}", text(&job["if"]));
@@ -478,15 +479,36 @@ fn limit_memory() -> Result<(), String> {
     Ok(())
 }
 
+/// Stops processes that a job left running. On GitHub every job has its own
+/// machine; here they would take memory from the jobs that follow.
+fn stop_leftovers(id: &str) {
+    if !on_github() {
+        return;
+    }
+    let script = format!(
+        "pids=$(paste -sd, {MEMORY_GROUP}/cgroup.procs); test -n \"$pids\" || exit 0\n\
+         ps -o rss=,comm= -p \"$pids\" | sort -rn | head -5\n\
+         echo 1 | sudo -n tee {MEMORY_GROUP}/cgroup.kill >/dev/null"
+    );
+    match Command::new("bash").args(["-c", &script]).output() {
+        Ok(out) => {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                println!("LEFT_RUNNING {id} :: {} (KB, name)", line.trim());
+            }
+            if !out.status.success() {
+                println!("cannot stop leftovers of {id}");
+            }
+        }
+        Err(e) => println!("cannot stop leftovers of {id}: {e}"),
+    }
+}
+
 fn reset_checkout(opt: &Options) -> Result<(), String> {
-    // An earlier job may have chosen another toolchain or left a process running.
+    // An earlier job may have chosen another toolchain.
     let default = if on_github() {
-        format!(
-            "rustup default stable >/dev/null 2>&1\n\
-             echo 1 | sudo -n tee {MEMORY_GROUP}/cgroup.kill >/dev/null\n"
-        )
+        "rustup default stable >/dev/null 2>&1\n"
     } else {
-        String::new()
+        ""
     };
     let script = format!(
         "{default}free=$(df -Pk . | awk 'NR==2 {{ print int($4 / 1048576) }}')\n\
