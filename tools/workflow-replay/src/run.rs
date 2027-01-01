@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, path::Path};
 
-const MAX_STEP_MINUTES: u64 = 20;
 const MIN_FREE_GB: u64 = 9;
 const MEMORY_GROUP: &str = "/sys/fs/cgroup/workflow-replay";
 /// Memory that stays available to the runner itself.
@@ -22,6 +21,12 @@ pub struct Options {
     pub finished: HashSet<String>,
     /// Also delete Rust build folders between jobs.
     pub fresh_target: bool,
+    /// A job whose result depends on something the tool does not know fails.
+    pub strict: bool,
+    /// No step may take longer, whatever its job allows.
+    pub step_minutes: u64,
+    /// A Markdown table with one row per job is added to this file.
+    pub summary: Option<String>,
 }
 
 struct Failure {
@@ -35,6 +40,12 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
     let started = Instant::now();
     limit_memory()?;
     let (mut pass, mut fail, mut not_run) = (0, 0, 0);
+    let mut table =
+        String::from("| Result | Check | Time | First failing step |\n| --- | --- | --- | --- |\n");
+    let mut row = |result: &str, id: &str, secs: u64, step: &str| {
+        let cell = |s: &str| s.replace('|', "\\|").replace(['\n', '\r'], " ");
+        table += &format!("| {result} | {} | {secs}s | {} |\n", cell(id), cell(step));
+    };
     for job in jobs
         .iter()
         .filter(|job| !opt.finished.contains(&job_id(job)))
@@ -43,21 +54,38 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
         if started.elapsed() > opt.budget {
             not_run += 1;
             println!("NOT_RUN {id}");
+            row("not run", &id, 0, "");
             continue;
         }
         let begin = Instant::now();
         let mut unknown = vec![];
-        let failure = run_job(job, opt, &mut unknown)?;
+        let mut failure = None;
+        if starts(job, opt, &mut unknown) {
+            failure = run_job(job, opt, &mut unknown)?;
+        } else if unknown.is_empty() {
+            println!("SKIP {id} :: {}", text(&job["if"]));
+            row("skipped", &id, 0, "");
+            continue;
+        }
+        if opt.strict && failure.is_none() && !unknown.is_empty() {
+            failure = Some(Failure {
+                step: "something this tool does not know".into(),
+                code: "none".into(),
+                log: unknown.join("\n"),
+            });
+        }
         let secs = begin.elapsed().as_secs();
         match &failure {
             None => {
                 pass += 1;
                 println!("PASS {secs}s {id}");
+                row("pass", &id, secs, "");
             }
             Some(f) => {
                 fail += 1;
                 println!("FAIL {secs}s {id} :: {} (exit {})", f.step, f.code);
                 println!("<<<LOG {id}\n{}\n>>>", f.log.trim_end());
+                row("**fail**", &id, secs, &f.step);
             }
         }
         for expression in unknown {
@@ -65,7 +93,23 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
         }
     }
     println!("SUMMARY pass={pass} fail={fail} notrun={not_run}");
+    if let Some(path) = &opt.summary {
+        let old = read(path);
+        fs::write(path, format!("{old}{table}\n")).map_err(|e| format!("{path}: {e}"))?;
+    }
     Ok(fail + not_run)
+}
+
+/// Whether the condition of the job itself holds. Plans for a pull request carry it.
+fn starts(job: &Value, opt: &Options, unknown: &mut Vec<String>) -> bool {
+    let ctx = Context {
+        matrix: &job["matrix"],
+        env: &HashMap::new(),
+        sha: &opt.sha,
+        repository: &opt.repository,
+        temp: "",
+    };
+    should_run(&job["if"], false, &ctx, unknown)
 }
 
 fn run_job(
@@ -130,7 +174,14 @@ fn run_job(
                     prepend_path(&mut vars, &dir);
                     continue;
                 }
-                None => continue,
+                None => {
+                    if opt.strict
+                        && !WITHOUT_EFFECT.contains(&action.split('@').next().unwrap_or(""))
+                    {
+                        unknown.push(format!("uses {action}"));
+                    }
+                    continue;
+                }
             },
         };
         let mut step_vars = vars.clone();
@@ -148,7 +199,6 @@ fn run_job(
             step_vars.insert(key.into(), path);
         }
         let script = expand_in(&body, &vars, unknown);
-        fs::write(format!("{control}/step.sh"), script).map_err(|e| e.to_string())?;
 
         let own = |key: &str| {
             if step[key].is_null() {
@@ -157,17 +207,22 @@ fn run_job(
                 &step[key]
             }
         };
-        let pipefail = if own("shell") == "bash" {
-            "o pipefail"
+        let shell = if step["uses"].is_null() {
+            text(own("shell"))
         } else {
-            ""
+            String::new()
         };
+        let Some((file, script, program)) = shell_command(&shell, &script, &control) else {
+            unknown.push(format!("shell {shell}"));
+            continue;
+        };
+        fs::write(file, script).map_err(|e| e.to_string())?;
         let dir = expand_in(&text(own("wd")), &vars, unknown);
         let dir = Path::new(src).join(dir);
         let limit = job["timeout"]
             .as_u64()
-            .unwrap_or(MAX_STEP_MINUTES)
-            .min(MAX_STEP_MINUTES)
+            .unwrap_or(opt.step_minutes)
+            .min(opt.step_minutes)
             * 60;
         let join = if on_github() {
             format!("echo $$ | sudo -n tee {MEMORY_GROUP}/cgroup.procs >/dev/null || exit 125; ")
@@ -176,7 +231,7 @@ fn run_job(
         };
         let command = format!(
             "{join}exec timeout -k 10 {limit} \
-             bash --noprofile --norc -e{pipefail} {control}/step.sh > {control}/log 2>&1"
+             {program} > {control}/log 2>&1"
         );
         let status = Command::new("bash")
             .args(["-c", &command])
@@ -213,6 +268,43 @@ fn run_job(
     Ok(failure)
 }
 
+/// Actions that change nothing a later step of the same job could see.
+const WITHOUT_EFFECT: [&str; 4] = [
+    "actions/checkout",
+    "actions/upload-artifact",
+    "actions/cache",
+    "actions/setup-node",
+];
+
+/// The script file, its text and the command that runs it, as on GitHub's Linux runners.
+fn shell_command(shell: &str, script: &str, control: &str) -> Option<(String, String, String)> {
+    let file = format!("{control}/step.sh");
+    Some(match shell {
+        "" => {
+            let program = format!("bash --noprofile --norc -e {file}");
+            (file, script.into(), program)
+        }
+        "bash" => {
+            let program = format!("bash --noprofile --norc -eo pipefail {file}");
+            (file, script.into(), program)
+        }
+        "sh" => {
+            let program = format!("sh -e {file}");
+            (file, script.into(), program)
+        }
+        "pwsh" => {
+            let file = format!("{control}/step.ps1");
+            let script = format!(
+                "$ErrorActionPreference = 'stop'\n{script}\n\
+                 if ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) {{ exit $LASTEXITCODE }}\n"
+            );
+            let program = format!("pwsh -command \". '{file}'\"");
+            (file, script, program)
+        }
+        _ => return None,
+    })
+}
+
 enum Action {
     Script(String),
     PrependPath(String),
@@ -240,6 +332,14 @@ fn action_script(action: &str, with: &Value, opt: &Options) -> Option<Action> {
             }))
         }
         "actions/setup-node" => node_directory().map(Action::PrependPath),
+        "actions/setup-dotnet" => Some(Action::Script(installed(
+            "dotnet --list-sdks",
+            &with["dotnet-version"],
+        ))),
+        "actions/setup-python" => Some(Action::Script(installed(
+            "python3 --version | cut -d ' ' -f 2",
+            &with["python-version"],
+        ))),
         "dtolnay/rust-toolchain" => {
             let toolchain = match with["toolchain"].as_str() {
                 Some(toolchain) => toolchain,
@@ -268,6 +368,19 @@ fn action_script(action: &str, with: &Value, opt: &Options) -> Option<Action> {
         }
         _ => None,
     }
+}
+
+/// Fails unless the machine already has each version; the caller installs them once.
+fn installed(list: &str, versions: &Value) -> String {
+    let versions = text(versions);
+    let checks = versions.split_whitespace().map(|version| {
+        let wanted = version.trim_end_matches(['x', '.']).replace('.', "\\.");
+        format!(
+            "{list} | grep -qE '^{wanted}([. ]|$)' || \
+             {{ echo 'version {version} is not installed here'; {list}; exit 1; }}\n"
+        )
+    });
+    checks.collect()
 }
 
 /// The newest Node 22 that GitHub's Ubuntu image carries.
@@ -319,11 +432,14 @@ fn limit_memory() -> Result<(), String> {
 }
 
 fn reset_checkout(opt: &Options) -> Result<(), String> {
-    // An earlier job may have chosen another toolchain.
+    // An earlier job may have chosen another toolchain or left a process running.
     let default = if on_github() {
-        "rustup default stable >/dev/null 2>&1\n"
+        format!(
+            "rustup default stable >/dev/null 2>&1\n\
+             echo 1 | sudo -n tee {MEMORY_GROUP}/cgroup.kill >/dev/null\n"
+        )
     } else {
-        ""
+        String::new()
     };
     let script = format!(
         "{default}free=$(df -Pk . | awk 'NR==2 {{ print int($4 / 1048576) }}')\n\

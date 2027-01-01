@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use workflow_replay::{expr, plan};
+use workflow_replay::{expr, plan, trigger::PullRequest};
 
 fn combos(matrix: Value) -> Vec<Value> {
     plan::combinations(&matrix)
@@ -40,9 +40,10 @@ fn jobs_that_cannot_be_replayed_are_listed_with_a_reason() {
     let mut plan = plan::Plan {
         jobs: vec![],
         skipped: vec![],
+        not_started: vec![],
     };
     let yaml = "on: [push]\nenv: {A: 1, B: 2}\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    env: {B: 3}\n    steps: [{run: 'true', working-directory: d}]\n  mac: {runs-on: macos-15, steps: []}\n  reuse: {uses: ./x.yml}\n  db: {runs-on: ubuntu-24.04, services: {pg: {image: pg}}, steps: []}\n";
-    plan::add_workflow(&mut plan, "w.yml", yaml).unwrap();
+    plan::add_workflow(&mut plan, "w.yml", yaml, None).unwrap();
     assert_eq!(plan.jobs.len(), 1);
     assert_eq!(plan.jobs[0]["env"], json!({"A": 1, "B": 3}));
     assert_eq!(plan.jobs[0]["steps"][0]["wd"], "d");
@@ -97,4 +98,48 @@ fn finished_jobs_are_read_from_a_log() {
         workflow_replay::finished(log),
         ["a.yml / j {\"v\":1}", "b.yml / k"]
     );
+}
+
+#[test]
+fn a_matrix_may_choose_the_runner() {
+    let mut plan = plan::Plan {
+        jobs: vec![],
+        skipped: vec![],
+        not_started: vec![],
+    };
+    let yaml = "on: {pull_request: {paths: ['src/**']}}\njobs:\n  j:\n    if: github.event_name == 'pull_request'\n    runs-on: ${{ matrix.os }}\n    strategy: {matrix: {os: [ubuntu-24.04, macos-15]}}\n    steps: []\n";
+    let (code, docs) = (["src/x".to_string()], ["docs/x".to_string()]);
+    let request = |changed| {
+        Some(PullRequest {
+            base: "main",
+            changed,
+        })
+    };
+    plan::add_workflow(&mut plan, "a.yml", yaml, request(&code)).unwrap();
+    plan::add_workflow(&mut plan, "b.yml", yaml, request(&docs)).unwrap();
+    assert_eq!(plan.jobs.len(), 1);
+    assert_eq!(plan.jobs[0]["matrix"]["os"], "ubuntu-24.04");
+    assert_eq!(plan.jobs[0]["if"], "github.event_name == 'pull_request'");
+    assert_eq!(plan.skipped, ["a.yml / j: runs on \"macos-15\""]);
+    assert_eq!(plan.not_started, ["b.yml"]);
+}
+
+#[test]
+fn compound_expressions() {
+    let (matrix, env) = (json!({"rid": "linux-x64"}), HashMap::new());
+    let ctx = expr::Context {
+        matrix: &matrix,
+        env: &env,
+        sha: "abc",
+        repository: "o/r",
+        temp: "/t",
+    };
+    let mut unknown = vec![];
+    let suffix = "x${{ matrix.rid == 'win-x64' && '.exe' || '' }}";
+    assert_eq!(expr::expand(suffix, &ctx, &mut unknown), "x");
+    let same = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.repository_id";
+    assert!(expr::should_run(&json!(same), false, &ctx, &mut unknown));
+    let other = "github.event_name != 'pull_request' || runner.os == 'Windows'";
+    assert!(!expr::should_run(&json!(other), false, &ctx, &mut unknown));
+    assert!(unknown.is_empty());
 }
