@@ -115,6 +115,7 @@ fn a_matrix_may_choose_the_runner() {
         Some(PullRequest {
             base: "main",
             changed,
+            held: false,
         })
     };
     plan::add_workflow(&mut plan, "a.yml", yaml, request(&code)).unwrap();

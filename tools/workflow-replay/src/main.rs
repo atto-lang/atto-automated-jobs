@@ -6,7 +6,7 @@ use workflow_replay::{plan, run, trigger::PullRequest};
 
 const USAGE: &str = "\
 workflow-replay plan --source DIR --out FILE [--skip-workflow NAME]...
-                     [--changed-files FILE --base BRANCH]
+                     [--changed-files FILE (--base BRANCH | --held-for BRANCH)]
 workflow-replay run  --plan FILE --source DIR --repository OWNER/NAME --sha COMMIT
                      [--shard I/N] [--only TEXT] [--skip-file FILE] [--budget-minutes M]
                      [--fresh-target] [--disposable-checkout] [--strict] [--summary FILE]
@@ -57,6 +57,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             "--skip-workflow",
             "--changed-files",
             "--base",
+            "--held-for",
         ],
         "run" => &[
             "--plan",
@@ -97,8 +98,12 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         };
         let request = match &changed {
             Some(changed) => Some(PullRequest {
-                base: need("--base")?,
+                base: match get("--held-for") {
+                    Some(branch) => branch,
+                    None => need("--base")?,
+                },
                 changed,
+                held: get("--held-for").is_some(),
             }),
             None => None,
         };

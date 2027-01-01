@@ -42,6 +42,21 @@ Leave out, with `--skip-workflow`, a workflow that checks which GitHub job it ru
 the tool does not pretend to be that job.
 A filter the tool does not know stops the plan, so no check is left out silently.
 
+### Running narrow checks less often
+
+A workflow can keep its file filters and still not start on every commit. Give its
+pull request trigger a base branch that does not exist:
+
+```yaml
+on:
+  pull_request:
+    branches: [combined-check]
+    paths: ['src/**']
+```
+
+GitHub then never starts it, and `plan --held-for combined-check` in place of `--base`
+chooses exactly these workflows. Do not create a branch with that name.
+
 If a runner dies, save its log and run only the jobs without a result:
 
 ```sh
