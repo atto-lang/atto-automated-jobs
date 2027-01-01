@@ -145,3 +145,26 @@ jobs:
         "{out}"
     );
 }
+
+#[test]
+fn strict_runs_need_the_name_of_the_repository() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strict");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plan.json"), "[]").unwrap();
+    let run = |repository: &str| {
+        Command::new(env!("CARGO_BIN_EXE_workflow-replay"))
+            .args(["run", "--plan", "plan.json", "--source", ".", "--sha", "x"])
+            .args([
+                "--strict",
+                "--disposable-checkout",
+                "--repository",
+                repository,
+            ])
+            .env_remove("GITHUB_ACTIONS")
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+    };
+    assert_eq!(run("o/strict").code(), Some(0));
+    assert_eq!(run("o/other").code(), Some(2));
+}

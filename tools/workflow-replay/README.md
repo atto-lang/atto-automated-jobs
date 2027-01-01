@@ -35,7 +35,11 @@ workflow-replay run --plan plan.json --source . --repository "$GITHUB_REPOSITORY
   --sha "$HEAD" --strict --fresh-target --step-minutes 90 --summary "$GITHUB_STEP_SUMMARY"
 ```
 
-`--strict` fails a job when its result depends on something the tool does not know.
+`--strict` fails a job when its result depends on something the tool does not know, or
+when an action it names does not exist. The checkout folder must then have the name of
+the repository, because some checks read it.
+Leave out, with `--skip-workflow`, a workflow that checks which GitHub job it runs in:
+the tool does not pretend to be that job.
 A filter the tool does not know stops the plan, so no check is left out silently.
 
 If a runner dies, save its log and run only the jobs without a result:

@@ -38,7 +38,14 @@ struct Failure {
 /// Returns the number of jobs that did not pass.
 pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
     let started = Instant::now();
+    let name = opt.repository.rsplit('/').next().unwrap_or_default();
+    if opt.strict && Path::new(&opt.source).file_name() != Some(name.as_ref()) {
+        return Err(format!(
+            "the checkout folder must be called {name}, as on GitHub; some checks read it"
+        ));
+    }
     limit_memory()?;
+    let mut actions = HashMap::new();
     let (mut pass, mut fail, mut not_run) = (0, 0, 0);
     let mut table =
         String::from("| Result | Check | Time | First failing step |\n| --- | --- | --- | --- |\n");
@@ -61,7 +68,12 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
         let mut unknown = vec![];
         let mut failure = None;
         if starts(job, opt, &mut unknown) {
-            failure = run_job(job, opt, &mut unknown)?;
+            if opt.strict {
+                failure = missing_action(job, &mut actions);
+            }
+            if failure.is_none() {
+                failure = run_job(job, opt, &mut unknown)?;
+            }
         } else if unknown.is_empty() {
             println!("SKIP {id} :: {}", text(&job["if"]));
             row("skipped", &id, 0, "");
@@ -98,6 +110,41 @@ pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
         fs::write(path, format!("{old}{table}\n")).map_err(|e| format!("{path}: {e}"))?;
     }
     Ok(fail + not_run)
+}
+
+/// GitHub fetches every action before the first step and fails the job if one does not exist.
+fn missing_action(job: &Value, known: &mut HashMap<String, Result<(), String>>) -> Option<Failure> {
+    let steps = job["steps"].as_array().into_iter().flatten();
+    for action in steps.filter_map(|step| step["uses"].as_str()) {
+        let Some((path, version)) = action.split_once('@').filter(|(p, _)| !p.starts_with('.'))
+        else {
+            continue;
+        };
+        let repository: Vec<&str> = path.splitn(3, '/').take(2).collect();
+        let found = known.entry(action.into()).or_insert_with(|| {
+            let script =
+                "d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && git init -q --bare \"$d\" && \
+                git -C \"$d\" fetch -q --depth 1 --filter=tree:0 \"$1\" \"$2\"";
+            let url = format!("https://github.com/{}.git", repository.join("/"));
+            let out = Command::new("bash")
+                .args(["-c", script, "bash", &url, version])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output();
+            match out {
+                Ok(out) if out.status.success() => Ok(()),
+                Ok(out) => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        if let Err(reason) = found {
+            return Some(Failure {
+                step: format!("Set up job: cannot fetch {action}"),
+                code: "none".into(),
+                log: reason.clone(),
+            });
+        }
+    }
+    None
 }
 
 /// Whether the condition of the job itself holds. Plans for a pull request carry it.
