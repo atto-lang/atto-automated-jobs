@@ -97,7 +97,9 @@ changed and is empty if nothing did.
 A nightly run covers only what changed, so an entry stays until the same job (workflow,
 job and matrix values) passes, or no longer exists. A part without a log, one that
 stopped early and one that ran out of time are named in the text and never count as
-passed.
+passed. The entry of a job that its own `if:` skips stays too.
+
+Use logs of `--strict` runs: without it, a job whose result is unknown is not reported.
 
 ## Output
 

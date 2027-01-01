@@ -88,9 +88,10 @@ pub fn update(
         now.retain(|id, _| !part.passed.contains(id));
     }
     for (id, step) in parts.iter().flatten().flat_map(|part| &part.failed) {
+        // Between backticks, so that a name such as `@team` or `#12` stays plain text.
         let step: String = step.chars().filter(|c| *c != '`').take(100).collect();
         now.entry(id.clone())
-            .or_insert_with(|| format!("{ENTRY}{id}`: {step}, [since {date}]({run})"));
+            .or_insert_with(|| format!("{ENTRY}{id}`: `{step}`, [since {date}]({run})"));
     }
     now.retain(|id, _| existing.contains(id));
 

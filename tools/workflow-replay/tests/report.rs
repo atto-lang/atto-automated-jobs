@@ -20,7 +20,7 @@ fn pass(id: &str) -> String {
     format!("PASS 12s {id}")
 }
 fn fail(id: &str) -> String {
-    format!("FAIL 3s {id} :: Run `it` (exit 1)\n<<<LOG {id}\nsome output\n>>>")
+    format!("FAIL 3s {id} :: Run `it` @team #12 (exit 1)\n<<<LOG {id}\nsome output\n>>>")
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn a_failure_stays_until_the_same_matrix_job_passes() {
     let first = night("", &[Some(&log(&[fail(A), pass(B)]))], &[A, B, C]);
     let body = first.body.unwrap();
     assert!(body.contains(&format!(
-        "- `{A}`: Run it (exit 1), [since 2027-01-02]({RUN})"
+        "- `{A}`: `Run it @team #12 (exit 1)`, [since 2027-01-02]({RUN})"
     )));
     assert!(!body.contains(B));
     assert!(first.comment.unwrap().contains("**Now failing:**"));
