@@ -21,6 +21,27 @@ workflow-replay run --plan plan.json --source ../atto-source.rs \
 may install software. It starts only on a GitHub runner, or with
 `--disposable-checkout`.
 
+### One combined check for a pull request
+
+With `--changed-files` the plan holds only what GitHub starts for that pull request:
+it follows the `pull_request` filters, the job conditions and the runner that a
+matrix chooses. Jobs for other systems are listed and stay separate workflows.
+
+```sh
+git diff --name-only "$BASE...$HEAD" > changed.txt
+workflow-replay plan --source . --changed-files changed.txt --base main \
+  --skip-workflow combined-pr-check.yml --out plan.json
+workflow-replay run --plan plan.json --source . --repository "$GITHUB_REPOSITORY" \
+  --sha "$HEAD" --strict --fresh-target --step-minutes 90 --summary "$GITHUB_STEP_SUMMARY"
+```
+
+`--strict` fails a job when its result depends on something the tool does not know, or
+when an action it names does not exist. The checkout folder must then have the name of
+the repository, because some checks read it.
+Leave out, with `--skip-workflow`, a workflow that checks which GitHub job it runs in:
+the tool does not pretend to be that job.
+A filter the tool does not know stops the plan, so no check is left out silently.
+
 If a runner dies, save its log and run only the jobs without a result:
 
 ```sh
@@ -50,6 +71,7 @@ steps:
 | --- | --- |
 | `PASS 3s workflow / job {matrix}` | every step that should run succeeded |
 | `FAIL 3s workflow / job :: step (exit 1)` | the first failing step; its last 45 lines follow in `<<<LOG … >>>` |
+| `SKIP …` | the condition of the job itself does not hold |
 | `NOT_RUN …` | the time budget ran out first |
 | `UNKNOWN … :: expression` | an expression the tool does not know; do not trust this job's result |
 
@@ -65,7 +87,12 @@ Ubuntu, and jobs that need a container or a service.
   A step that needs more fails instead of stopping the runner.
 - Steps see a pull request event for the tested commit, and no tokens.
 - Of the actions, only `actions/checkout`, `actions/setup-node` (always Node 22) and
-  `dtolnay/rust-toolchain` have an effect. Uploads and caches are left out.
-- Job conditions (`jobs.*.if`) and `needs` are ignored, so more jobs run than on GitHub.
-- A step may take at most 20 minutes.
+  `dtolnay/rust-toolchain` have an effect. `actions/setup-dotnet` and
+  `actions/setup-python` check that the versions are there; install them before `run`.
+  Uploads and caches are left out.
+- `needs` is ignored, and so are job conditions (`jobs.*.if`) without
+  `--changed-files`, so more jobs run than on GitHub.
+- A step may take at most 20 minutes, or `--step-minutes`.
+- Packages that a job installs, and files it writes to `/tmp` or the home folder, stay
+  for the next job. Processes it leaves running are stopped.
 - `${{ steps.… }}` outputs are not available.

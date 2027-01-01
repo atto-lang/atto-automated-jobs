@@ -2,13 +2,15 @@
 
 use serde_json::Value;
 use std::{collections::HashSet, env, fs, path::Path, process::ExitCode, time::Duration};
-use workflow_replay::{plan, run};
+use workflow_replay::{plan, run, trigger::PullRequest};
 
 const USAGE: &str = "\
 workflow-replay plan --source DIR --out FILE [--skip-workflow NAME]...
+                     [--changed-files FILE --base BRANCH]
 workflow-replay run  --plan FILE --source DIR --repository OWNER/NAME --sha COMMIT
                      [--shard I/N] [--only TEXT] [--skip-file FILE] [--budget-minutes M]
-                     [--fresh-target] [--disposable-checkout]
+                     [--fresh-target] [--disposable-checkout] [--strict] [--summary FILE]
+                     [--step-minutes M]
 workflow-replay finished LOG...      print the jobs that already have a result
 
 `run` deletes every untracked file in DIR, and the steps may install software.
@@ -38,7 +40,10 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
     let mut options: Vec<(&str, &str)> = vec![];
     let mut words = rest.iter();
     while let Some(word) = words.next() {
-        let value = if matches!(word.as_str(), "--disposable-checkout" | "--fresh-target") {
+        let value = if matches!(
+            word.as_str(),
+            "--disposable-checkout" | "--fresh-target" | "--strict"
+        ) {
             "yes"
         } else {
             words.next().ok_or(USAGE)?
@@ -46,7 +51,13 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         options.push((word, value));
     }
     let known: &[&str] = match command.as_str() {
-        "plan" => &["--source", "--out", "--skip-workflow"],
+        "plan" => &[
+            "--source",
+            "--out",
+            "--skip-workflow",
+            "--changed-files",
+            "--base",
+        ],
         "run" => &[
             "--plan",
             "--source",
@@ -58,6 +69,9 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             "--budget-minutes",
             "--disposable-checkout",
             "--fresh-target",
+            "--strict",
+            "--summary",
+            "--step-minutes",
         ],
         _ => return Err(USAGE.into()),
     };
@@ -73,7 +87,21 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             .filter(|(n, _)| *n == "--skip-workflow")
             .map(|(_, v)| v.to_string())
             .collect();
-        let plan = plan::build(Path::new(need("--source")?), &skip)?;
+        let changed: Option<Vec<String>> = match get("--changed-files") {
+            Some(path) => {
+                let list = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+                Some(list.lines().map(str::to_string).collect())
+            }
+            None => None,
+        };
+        let request = match &changed {
+            Some(changed) => Some(PullRequest {
+                base: need("--base")?,
+                changed,
+            }),
+            None => None,
+        };
+        let plan = plan::build(Path::new(need("--source")?), &skip, request)?;
         let out = need("--out")?;
         fs::write(out, Value::from(plan.jobs.clone()).to_string())
             .map_err(|e| format!("{out}: {e}"))?;
@@ -81,6 +109,9 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         plan.skipped
             .iter()
             .for_each(|line| println!("skipped {line}"));
+        plan.not_started
+            .iter()
+            .for_each(|line| println!("not started {line}"));
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -115,18 +146,22 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         .filter(|(i, _)| i % shards == shard)
         .map(|(_, job)| job)
         .collect();
-    let minutes = get("--budget-minutes").unwrap_or("120");
-    let minutes: u64 = minutes
-        .parse()
-        .map_err(|_| "--budget-minutes needs a number")?;
+    let minutes = |name: &str, usual: u64| -> Result<u64, String> {
+        get(name).map_or(Ok(usual), |v| {
+            v.parse().map_err(|_| format!("{name} needs a number"))
+        })
+    };
     let source = fs::canonicalize(need("--source")?).map_err(|e| e.to_string())?;
     let options = run::Options {
         source: source.display().to_string(),
         repository: need("--repository")?.into(),
         sha: need("--sha")?.into(),
-        budget: Duration::from_secs(60 * minutes),
+        budget: Duration::from_secs(60 * minutes("--budget-minutes", 120)?),
         finished,
         fresh_target: get("--fresh-target").is_some(),
+        strict: get("--strict").is_some(),
+        step_minutes: minutes("--step-minutes", 20)?,
+        summary: get("--summary").map(str::to_string),
     };
     Ok(if run::run(&mine, &options)? == 0 {
         ExitCode::SUCCESS

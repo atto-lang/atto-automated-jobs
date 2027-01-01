@@ -1,5 +1,6 @@
 //! Turns `.github/workflows` into a flat list of jobs, one per matrix combination.
 
+use crate::trigger::{self, PullRequest};
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path};
 
@@ -7,9 +8,16 @@ pub struct Plan {
     pub jobs: Vec<Value>,
     /// Jobs that cannot be replayed here, each with the reason.
     pub skipped: Vec<String>,
+    /// Workflows that a pull request with the given files does not start.
+    pub not_started: Vec<String>,
 }
 
-pub fn build(source: &Path, skip_workflows: &[String]) -> Result<Plan, String> {
+/// With `request` the plan holds what GitHub starts for that pull request; without it, the jobs of all workflows.
+pub fn build(
+    source: &Path,
+    skip_workflows: &[String],
+    request: Option<PullRequest>,
+) -> Result<Plan, String> {
     let dir = source.join(".github/workflows");
     let mut files: Vec<_> = fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -21,18 +29,30 @@ pub fn build(source: &Path, skip_workflows: &[String]) -> Result<Plan, String> {
     let mut plan = Plan {
         jobs: vec![],
         skipped: vec![],
+        not_started: vec![],
     };
     for file in files {
         let text = fs::read_to_string(dir.join(&file)).map_err(|e| format!("{file}: {e}"))?;
-        add_workflow(&mut plan, &file, &text)?;
+        add_workflow(&mut plan, &file, &text, request)?;
     }
     Ok(plan)
 }
 
-pub fn add_workflow(plan: &mut Plan, file: &str, text: &str) -> Result<(), String> {
+pub fn add_workflow(
+    plan: &mut Plan,
+    file: &str,
+    text: &str,
+    request: Option<PullRequest>,
+) -> Result<(), String> {
     let mut yaml: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(text).map_err(|e| format!("{file}: {e}"))?;
     yaml.apply_merge().map_err(|e| format!("{file}: {e}"))?;
+    if let Some(request) = request {
+        if !trigger::starts(&yaml, request).map_err(|e| format!("{file}: {e}"))? {
+            plan.not_started.push(file.into());
+            return Ok(());
+        }
+    }
     // Only `jobs`, `env` and `defaults` matter; `on` may hold keys JSON cannot express.
     let part = |key: &str| -> Result<Value, String> {
         yaml.get(key).map_or(Ok(Value::Null), |v| {
@@ -58,11 +78,21 @@ pub fn add_workflow(plan: &mut Plan, file: &str, text: &str) -> Result<(), Strin
             .map(step)
             .collect();
         for matrix in combinations(&job["strategy"]["matrix"]) {
-            plan.jobs.push(json!({
+            let runner = runner(&job["runs-on"], &matrix);
+            if !runner.contains("ubuntu") {
+                plan.skipped
+                    .push(format!("{file} / {name}: runs on {runner}"));
+                continue;
+            }
+            let mut planned = json!({
                 "wf": file, "job": name, "matrix": matrix, "env": merged_env,
                 "timeout": job["timeout-minutes"], "shell": default("shell"),
                 "wd": default("working-directory"), "steps": steps,
-            }));
+            });
+            if request.is_some() && !job["if"].is_null() {
+                planned["if"] = job["if"].clone();
+            }
+            plan.jobs.push(planned);
         }
     }
     Ok(())
@@ -80,8 +110,16 @@ fn cannot_replay(job: &Value) -> Option<String> {
     if job["strategy"]["matrix"].is_string() {
         return Some("matrix computed at run time".into());
     }
-    let runner = job["runs-on"].to_string();
-    (!runner.contains("ubuntu")).then(|| format!("runs on {runner}"))
+    None
+}
+
+/// The runner of one combination. An expression other than `matrix.…` stays as it is.
+fn runner(runs_on: &Value, matrix: &Map<String, Value>) -> String {
+    let mut runner = runs_on.to_string();
+    for (key, value) in matrix {
+        runner = runner.replace(&format!("${{{{ matrix.{key} }}}}"), &text(value));
+    }
+    runner
 }
 
 fn step(step: &Value) -> Value {

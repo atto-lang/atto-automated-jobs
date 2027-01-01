@@ -32,9 +32,21 @@ pub fn expand(source: &str, ctx: &Context, unknown: &mut Vec<String>) -> String 
 
 fn value(e: &str, ctx: &Context) -> Option<String> {
     if let Some((left, right)) = e.split_once(" || ") {
-        return value(left.trim(), ctx)
-            .filter(|v| !v.is_empty())
+        let left = value(left.trim(), ctx);
+        return left
+            .filter(|v| truthy(v))
             .or_else(|| value(right.trim(), ctx));
+    }
+    if let Some((left, right)) = e.split_once(" && ") {
+        let left = value(left.trim(), ctx)?;
+        return if truthy(&left) {
+            value(right.trim(), ctx)
+        } else {
+            Some(left)
+        };
+    }
+    if let Some((left, right)) = e.split_once(" != ") {
+        return Some((value(left.trim(), ctx)? != value(right.trim(), ctx)?).to_string());
     }
     if let Some((left, right)) = e.split_once(" == ") {
         return Some((value(left.trim(), ctx)? == value(right.trim(), ctx)?).to_string());
@@ -62,10 +74,15 @@ fn value(e: &str, ctx: &Context) -> Option<String> {
         "github.event_name" => "pull_request".into(),
         "github.workspace" => ctx.env.get("GITHUB_WORKSPACE").cloned().unwrap_or_default(),
         "runner.temp" => ctx.temp.to_string(),
+        "runner.os" => "Linux".into(),
         // Steps never receive a token.
         "github.token" => String::new(),
         _ => return None,
     })
+}
+
+fn truthy(value: &str) -> bool {
+    !matches!(value, "" | "false" | "0")
 }
 
 /// Decides whether a step runs. Conditions on earlier step outcomes count as true.
@@ -85,14 +102,19 @@ pub fn should_run(
         .and_then(|s| s.strip_suffix("}}"))
         .unwrap_or(source);
     let (mut run, mut saw_status) = (true, false);
-    for term in inner.trim().split(" && ").map(str::trim) {
+    let terms: Vec<&str> = if inner.contains(" || ") {
+        vec![inner]
+    } else {
+        inner.split(" && ").collect()
+    };
+    for term in terms.into_iter().map(str::trim) {
         match term {
             "always()" | "!cancelled()" => saw_status = true,
             "success()" => run &= !failed,
             "failure()" => (run, saw_status) = (run && failed, true),
             _ if term.starts_with("steps.") && term.ends_with(".outcome == 'success'") => {}
             _ => match value(term, ctx) {
-                Some(v) => run &= !matches!(v.as_str(), "" | "false" | "0"),
+                Some(v) => run &= truthy(&v),
                 None => {
                     unknown.push(term.to_string());
                     run = false;

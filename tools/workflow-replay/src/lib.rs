@@ -1,6 +1,7 @@
 pub mod expr;
 pub mod plan;
 pub mod run;
+pub mod trigger;
 
 /// Job names from the `PASS` and `FAIL` lines of a run's log.
 pub fn finished(log: &str) -> Vec<String> {
