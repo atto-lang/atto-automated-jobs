@@ -155,7 +155,7 @@ fn missing_action(job: &Value, known: &mut HashMap<String, Result<(), String>>) 
 fn starts(job: &Value, opt: &Options, unknown: &mut Vec<String>) -> bool {
     let ctx = Context {
         matrix: &job["matrix"],
-        env: &HashMap::new(),
+        env: &env::vars().collect(),
         sha: &opt.sha,
         repository: &opt.repository,
         temp: "",

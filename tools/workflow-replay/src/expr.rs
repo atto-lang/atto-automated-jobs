@@ -30,14 +30,33 @@ pub fn expand(source: &str, ctx: &Context, unknown: &mut Vec<String>) -> String 
     out + rest
 }
 
+/// Splits at the first `operator` that is outside quotes and parentheses.
+fn split<'a>(e: &'a str, operator: &str) -> Option<(&'a str, &'a str)> {
+    let (mut depth, mut quoted) = (0, false);
+    for (i, c) in e.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            ' ' if !quoted && depth == 0 && e[i..].starts_with(operator) => {
+                return Some((&e[..i], &e[i + operator.len()..]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn value(e: &str, ctx: &Context) -> Option<String> {
-    if let Some((left, right)) = e.split_once(" || ") {
+    if let Some((left, right)) = split(e, " || ") {
         let left = value(left.trim(), ctx);
+        let known = left.is_some();
+        // An unknown left side matters unless the right side holds anyway.
         return left
             .filter(|v| truthy(v))
-            .or_else(|| value(right.trim(), ctx));
+            .or_else(|| value(right.trim(), ctx).filter(|v| known || truthy(v)));
     }
-    if let Some((left, right)) = e.split_once(" && ") {
+    if let Some((left, right)) = split(e, " && ") {
         let left = value(left.trim(), ctx)?;
         return if truthy(&left) {
             value(right.trim(), ctx)
@@ -45,11 +64,15 @@ fn value(e: &str, ctx: &Context) -> Option<String> {
             Some(left)
         };
     }
-    if let Some((left, right)) = e.split_once(" != ") {
+    if let Some((left, right)) = split(e, " != ") {
         return Some((value(left.trim(), ctx)? != value(right.trim(), ctx)?).to_string());
     }
-    if let Some((left, right)) = e.split_once(" == ") {
+    if let Some((left, right)) = split(e, " == ") {
         return Some((value(left.trim(), ctx)? == value(right.trim(), ctx)?).to_string());
+    }
+    // No operator is left outside, so the parentheses belong together.
+    if let Some(inner) = e.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        return value(inner.trim(), ctx);
     }
     if let Some(literal) = e.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         return Some(literal.to_string());
@@ -60,6 +83,7 @@ fn value(e: &str, ctx: &Context) -> Option<String> {
     if let Some(key) = e.strip_prefix("env.") {
         return Some(ctx.env.get(key).cloned().unwrap_or_default());
     }
+    let set = |name: &str| ctx.env.get(name).filter(|v| !v.is_empty()).cloned();
     Some(match e {
         "github.sha" | "github.event.pull_request.head.sha" => ctx.sha.to_string(),
         "github.repository" | "github.event.pull_request.head.repo.full_name" => {
@@ -68,9 +92,11 @@ fn value(e: &str, ctx: &Context) -> Option<String> {
         "github.repository_id"
         | "github.event.repository.id"
         | "github.event.pull_request.head.repo.id"
-        | "github.event.pull_request.number"
-        | "github.run_id"
-        | "github.run_attempt" => "1".into(),
+        | "github.event.pull_request.number" => "1".into(),
+        // Steps also see these as variables, and some compare the two.
+        "github.run_id" => set("GITHUB_RUN_ID").unwrap_or("1".into()),
+        "github.run_attempt" => set("GITHUB_RUN_ATTEMPT").unwrap_or("1".into()),
+        "github.head_ref" => set("GITHUB_HEAD_REF")?,
         "github.event_name" => "pull_request".into(),
         "github.workspace" => ctx.env.get("GITHUB_WORKSPACE").cloned().unwrap_or_default(),
         "runner.temp" => ctx.temp.to_string(),
@@ -102,11 +128,15 @@ pub fn should_run(
         .and_then(|s| s.strip_suffix("}}"))
         .unwrap_or(source);
     let (mut run, mut saw_status) = (true, false);
-    let terms: Vec<&str> = if inner.contains(" || ") {
-        vec![inner]
-    } else {
-        inner.split(" && ").collect()
-    };
+    let mut terms = vec![];
+    let mut rest = inner.trim();
+    if split(rest, " || ").is_none() {
+        while let Some((term, more)) = split(rest, " && ") {
+            terms.push(term);
+            rest = more;
+        }
+    }
+    terms.push(rest);
     for term in terms.into_iter().map(str::trim) {
         match term {
             "always()" | "!cancelled()" => saw_status = true,

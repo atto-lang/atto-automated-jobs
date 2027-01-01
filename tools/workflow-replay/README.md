@@ -76,7 +76,7 @@ steps:
 | `UNKNOWN … :: expression` | an expression the tool does not know; do not trust this job's result |
 
 `plan` lists the jobs it leaves out: reusable workflows, jobs on other systems than
-Ubuntu, and jobs that need a container or a service.
+Ubuntu, jobs on ARM, and jobs that need a container or a service.
 
 ## Differences from GitHub
 
@@ -98,4 +98,5 @@ Ubuntu, and jobs that need a container or a service.
 - A step may take at most 20 minutes, or `--step-minutes`.
 - Packages that a job installs, and files it writes to `/tmp` or the home folder, stay
   for the next job. Processes it leaves running are stopped.
+- `github.head_ref` comes from `GITHUB_HEAD_REF`, which GitHub sets for pull requests.
 - `${{ steps.… }}` outputs are not available.

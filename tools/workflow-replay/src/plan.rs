@@ -79,7 +79,7 @@ pub fn add_workflow(
             .collect();
         for matrix in combinations(&job["strategy"]["matrix"]) {
             let runner = runner(&job["runs-on"], &matrix);
-            if !runner.contains("ubuntu") {
+            if !runner.contains("ubuntu") || runner.contains("arm") {
                 plan.skipped
                     .push(format!("{file} / {name}: runs on {runner}"));
                 continue;
