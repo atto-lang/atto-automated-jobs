@@ -45,6 +45,11 @@ jobs:
       - {name: Break, run: "echo reason; exit 7"}
       - {name: Skipped, run: "echo not printed > skipped-step; exit 8"}
       - {if: always(), run: test ! -e skipped-step}
+  elsewhere:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: mkdir "$RUNNER_TEMP/away"
+      - {working-directory: "${{ runner.temp }}/away", run: test "$(basename "$PWD")" = away}
   pipe:
     runs-on: ubuntu-24.04
     strategy: {matrix: {shell: [bash, sh]}}
@@ -118,9 +123,10 @@ jobs:
             "PASS w.yml / passes",
             "PASS w.yml / sees_no_leftovers",
             "FAIL w.yml / fails :: Break (exit 7)",
+            "PASS w.yml / elsewhere",
             "PASS w.yml / pipe {\"shell\":\"bash\"}",
             "FAIL w.yml / strict_pipe :: false | true (exit 1)",
-            "SUMMARY pass=3 fail=2 notrun=0",
+            "SUMMARY pass=4 fail=2 notrun=0",
         ],
         "{out}"
     );

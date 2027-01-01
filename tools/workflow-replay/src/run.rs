@@ -162,7 +162,8 @@ fn run_job(
         } else {
             ""
         };
-        let dir = Path::new(src).join(text(own("wd")));
+        let dir = expand_in(&text(own("wd")), &vars, unknown);
+        let dir = Path::new(src).join(dir);
         let limit = job["timeout"]
             .as_u64()
             .unwrap_or(MAX_STEP_MINUTES)
