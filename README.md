@@ -22,6 +22,8 @@ The source of truth is deliberately split:
 
 **Bootstrap / admission phase.** The initial controller audits declared obligations and generates draft PRs containing machine-readable requirements; it does **not** claim to repair language semantics automatically. Neither a missing receipt nor a passing host-only test counts as backend parity. Deterministic compiler patch adapters can be added after independent guest verification. Cross-repository writes are disabled unless an explicitly scoped GitHub App is configured.
 
+A separate tool, [`workflow-replay`](tools/workflow-replay/README.md), runs the shell steps of a repository's workflows on one machine. Unlike the parity controller it does run target repository code, so it is a crate of its own and the controller never calls it.
+
 See [parity job design](docs/PARITY_JOB.md), [policy](policy/contracts.psv), and [nightly workflow](.github/workflows/nightly-parity.yml).
 
 ## Quick start
