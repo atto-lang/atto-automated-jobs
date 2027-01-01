@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub struct Context<'a> {
     pub matrix: &'a Value,
     pub env: &'a HashMap<String, String>,
+    /// What each finished step with an `id` wrote to `GITHUB_OUTPUT`.
+    pub outputs: &'a HashMap<String, HashMap<String, String>>,
     pub sha: &'a str,
     pub repository: &'a str,
     pub temp: &'a str,
@@ -82,6 +84,12 @@ fn value(e: &str, ctx: &Context) -> Option<String> {
     }
     if let Some(key) = e.strip_prefix("env.") {
         return Some(ctx.env.get(key).cloned().unwrap_or_default());
+    }
+    if let Some((id, key)) = e
+        .strip_prefix("steps.")
+        .and_then(|e| e.split_once(".outputs."))
+    {
+        return Some(ctx.outputs.get(id)?.get(key).cloned().unwrap_or_default());
     }
     let set = |name: &str| ctx.env.get(name).filter(|v| !v.is_empty()).cloned();
     Some(match e {

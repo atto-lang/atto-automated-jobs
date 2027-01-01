@@ -32,9 +32,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - id: first
+        run: |
           echo "FROM=earlier" >> "$GITHUB_ENV"
+          echo "said=a=b" >> "$GITHUB_OUTPUT"
           mkdir target; touch leftover target/built
+      - run: test "${{ steps.first.outputs.said }}${{ steps.first.outputs.none }}" = a=b
       - run: test "$FROM" = earlier && test -z "$SAMPLE_TOKEN"
   sees_no_leftovers:
     runs-on: ubuntu-24.04

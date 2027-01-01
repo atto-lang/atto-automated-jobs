@@ -68,6 +68,7 @@ fn expressions_and_conditions() {
     let ctx = expr::Context {
         matrix: &matrix,
         env: &env,
+        outputs: &HashMap::new(),
         sha: "abc",
         repository: "o/r",
         temp: "/t",
@@ -131,6 +132,7 @@ fn compound_expressions() {
     let ctx = expr::Context {
         matrix: &matrix,
         env: &env,
+        outputs: &HashMap::new(),
         sha: "abc",
         repository: "o/r",
         temp: "/t",
@@ -158,6 +160,7 @@ fn conditions_on_the_branch_of_the_pull_request() {
         let ctx = expr::Context {
             matrix: &json!({}),
             env: &env,
+            outputs: &HashMap::new(),
             sha: "abc",
             repository: "o/r",
             temp: "/t",

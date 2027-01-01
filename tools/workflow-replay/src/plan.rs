@@ -123,7 +123,7 @@ fn runner(runs_on: &Value, matrix: &Map<String, Value>) -> String {
 }
 
 fn step(step: &Value) -> Value {
-    let keys = ["name", "if", "run", "uses", "with", "env", "shell"];
+    let keys = ["id", "name", "if", "run", "uses", "with", "env", "shell"];
     let renamed = [("wd", "working-directory"), ("coe", "continue-on-error")];
     let pairs = keys.iter().map(|k| (*k, *k)).chain(renamed);
     let present = pairs.filter(|(_, from)| !step[*from].is_null());

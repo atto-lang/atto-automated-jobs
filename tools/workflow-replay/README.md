@@ -99,4 +99,4 @@ Ubuntu, jobs on ARM, and jobs that need a container or a service.
 - Packages that a job installs, and files it writes to `/tmp` or the home folder, stay
   for the next job. Processes it leaves running are stopped.
 - `github.head_ref` comes from `GITHUB_HEAD_REF`, which GitHub sets for pull requests.
-- `${{ steps.… }}` outputs are not available.
+- Of earlier steps, only the outputs of `run` steps are available, and only values of one line.
