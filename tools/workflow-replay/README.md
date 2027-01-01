@@ -89,6 +89,9 @@ Ubuntu, and jobs that need a container or a service.
 - Of the actions, only `actions/checkout`, `actions/setup-node` (always Node 22) and
   `dtolnay/rust-toolchain` have an effect. `actions/setup-dotnet` and
   `actions/setup-python` check that the versions are there; install them before `run`.
+  `actions/setup-java` and `graalvm/setup-graalvm` select a Java that the caller installed
+  and named with `--jdk`, such as `--jdk temurin-25=DIR`, or `--jdk graalvm-25.3-25=DIR`
+  for GraalVM 25.3 with Java 25. A strict run fails the job if that Java is missing.
   Uploads and caches are left out.
 - `needs` is ignored, and so are job conditions (`jobs.*.if`) without
   `--changed-files`, so more jobs run than on GitHub.

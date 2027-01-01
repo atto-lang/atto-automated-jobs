@@ -1,6 +1,7 @@
 //! Runs planned jobs one after another in a single checkout.
 
 use crate::expr::{expand, should_run, Context};
+use crate::java;
 use crate::plan::{job_id, text};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,8 @@ pub struct Options {
     pub strict: bool,
     /// No step may take longer, whatever its job allows.
     pub step_minutes: u64,
+    /// The installed Java versions by name, such as `temurin-25`.
+    pub jdks: Vec<(String, String)>,
     /// A Markdown table with one row per job is added to this file.
     pub summary: Option<String>,
 }
@@ -414,7 +417,9 @@ fn action_script(action: &str, with: &Value, opt: &Options) -> Option<Action> {
                 list("-t", "targets")
             )))
         }
-        _ => None,
+        // Without a list of Javas, only a strict run needs to know that one is missing.
+        _ if opt.jdks.is_empty() && !opt.strict => None,
+        _ => java::select(name, with, &opt.jdks).map(Action::Script),
     }
 }
 
