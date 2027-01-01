@@ -10,6 +10,9 @@ use std::{env, fs, path::Path};
 
 const MAX_STEP_MINUTES: u64 = 20;
 const MIN_FREE_GB: u64 = 9;
+const MEMORY_GROUP: &str = "/sys/fs/cgroup/workflow-replay";
+/// Memory that stays available to the runner itself.
+const KEEP_FREE_KB: u64 = 3 << 20;
 
 pub struct Options {
     pub source: String,
@@ -17,6 +20,8 @@ pub struct Options {
     pub sha: String,
     pub budget: Duration,
     pub finished: HashSet<String>,
+    /// Also delete Rust build folders between jobs.
+    pub fresh_target: bool,
 }
 
 struct Failure {
@@ -28,6 +33,7 @@ struct Failure {
 /// Returns the number of jobs that did not pass.
 pub fn run(jobs: &[Value], opt: &Options) -> Result<usize, String> {
     let started = Instant::now();
+    limit_memory()?;
     let (mut pass, mut fail, mut not_run) = (0, 0, 0);
     for job in jobs
         .iter()
@@ -162,9 +168,13 @@ fn run_job(
             .unwrap_or(MAX_STEP_MINUTES)
             .min(MAX_STEP_MINUTES)
             * 60;
-        // If memory runs out, Linux should end this step and not the whole runner.
+        let join = if on_github() {
+            format!("echo $$ | sudo -n tee {MEMORY_GROUP}/cgroup.procs >/dev/null || exit 125; ")
+        } else {
+            String::new()
+        };
         let command = format!(
-            "echo 900 2>/dev/null > /proc/self/oom_score_adj; exec timeout -k 10 {limit} \
+            "{join}exec timeout -k 10 {limit} \
              bash --noprofile --norc -e{pipefail} {control}/step.sh > {control}/log 2>&1"
         );
         let status = Command::new("bash")
@@ -273,6 +283,40 @@ fn node_directory() -> Option<String> {
     Some(format!("{root}/{newest}/x64/bin"))
 }
 
+/// Puts a memory limit on all steps. Without it, one step that runs out of memory
+/// stops the whole runner, and the results of the batch end there.
+fn limit_memory() -> Result<(), String> {
+    if !on_github() {
+        return Ok(());
+    }
+    let total = read("/proc/meminfo");
+    let total = total
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1));
+    let total: u64 = total
+        .and_then(|kb| kb.parse().ok())
+        .ok_or("cannot read /proc/meminfo")?;
+    let limit = total.saturating_sub(KEEP_FREE_KB).max(total / 2) * 1024;
+    let script = format!(
+        "set -e; sudo -n mkdir -p {MEMORY_GROUP}\n\
+         echo {limit} | sudo -n tee {MEMORY_GROUP}/memory.max\n\
+         echo 0 | sudo -n tee {MEMORY_GROUP}/memory.swap.max"
+    );
+    let out = Command::new("bash")
+        .args(["-c", &script])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot limit memory: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    println!("memory limit for steps: {} MB", limit >> 20);
+    Ok(())
+}
+
 fn reset_checkout(opt: &Options) -> Result<(), String> {
     // An earlier job may have chosen another toolchain.
     let default = if on_github() {
@@ -283,8 +327,10 @@ fn reset_checkout(opt: &Options) -> Result<(), String> {
     let script = format!(
         "{default}free=$(df -Pk . | awk 'NR==2 {{ print int($4 / 1048576) }}')\n\
          if [ \"$free\" -lt {MIN_FREE_GB} ]; then find . -name target -type d -prune -exec rm -rf {{}} +; fi\n\
-         git checkout -qf '{}' && git clean -ffdxq -e target",
-        opt.sha
+         git checkout -qf '{}' && git clean -ffdxq{}\n\
+         grep -qx 'target/' .git/info/exclude 2>/dev/null || {{ mkdir -p .git/info && echo 'target/' >> .git/info/exclude; }}",
+        opt.sha,
+        if opt.fresh_target { "" } else { " -e target" }
     );
     let out = Command::new("bash")
         .args(["-c", &script])

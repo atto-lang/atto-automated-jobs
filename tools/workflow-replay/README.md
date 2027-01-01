@@ -58,8 +58,11 @@ Ubuntu, and jobs that need a container or a service.
 
 ## Differences from GitHub
 
-- All jobs share one checkout and its Rust `target` folders. Everything else that is
-  untracked is deleted between jobs.
+- All jobs share one checkout and its Rust `target` folders, which Git is told to
+  ignore. Everything else that is untracked is deleted between jobs. Use
+  `--fresh-target` for jobs that refuse ignored files; it is slower.
+- On a GitHub runner all steps together get the memory of the machine minus 3 GB.
+  A step that needs more fails instead of stopping the runner.
 - Steps see a pull request event for the tested commit, and no tokens.
 - Of the actions, only `actions/checkout`, `actions/setup-node` (always Node 22) and
   `dtolnay/rust-toolchain` have an effect. Uploads and caches are left out.

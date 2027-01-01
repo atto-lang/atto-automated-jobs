@@ -34,11 +34,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           echo "FROM=earlier" >> "$GITHUB_ENV"
-          touch leftover
+          mkdir target; touch leftover target/built
       - run: test "$FROM" = earlier && test -z "$SAMPLE_TOKEN"
   sees_no_leftovers:
     runs-on: ubuntu-24.04
-    steps: [{run: test ! -e leftover}]
+    steps: [{run: test ! -e leftover && test -z "$(git status --porcelain --untracked-files=all)"}]
   fails:
     runs-on: ubuntu-24.04
     steps:
@@ -125,6 +125,14 @@ jobs:
         "{out}"
     );
     assert!(out.contains("<<<LOG w.yml / fails\nreason\n>>>"), "{out}");
+    assert!(repo.join("target/built").exists());
+    run(&[
+        "--disposable-checkout",
+        "--fresh-target",
+        "--only",
+        "sees_no",
+    ]);
+    assert!(!repo.join("target").exists());
     let (_, out) = run(&["--disposable-checkout", "--shard", "1/4"]);
     assert!(
         out.contains("w.yml / sees_no_leftovers") && out.contains("SUMMARY pass=1 fail=0"),

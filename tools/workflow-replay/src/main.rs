@@ -8,7 +8,7 @@ const USAGE: &str = "\
 workflow-replay plan --source DIR --out FILE [--skip-workflow NAME]...
 workflow-replay run  --plan FILE --source DIR --repository OWNER/NAME --sha COMMIT
                      [--shard I/N] [--only TEXT] [--skip-file FILE] [--budget-minutes M]
-                     [--disposable-checkout]
+                     [--fresh-target] [--disposable-checkout]
 workflow-replay finished LOG...      print the jobs that already have a result
 
 `run` deletes every untracked file in DIR, and the steps may install software.
@@ -38,7 +38,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
     let mut options: Vec<(&str, &str)> = vec![];
     let mut words = rest.iter();
     while let Some(word) = words.next() {
-        let value = if word == "--disposable-checkout" {
+        let value = if matches!(word.as_str(), "--disposable-checkout" | "--fresh-target") {
             "yes"
         } else {
             words.next().ok_or(USAGE)?
@@ -57,6 +57,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             "--skip-file",
             "--budget-minutes",
             "--disposable-checkout",
+            "--fresh-target",
         ],
         _ => return Err(USAGE.into()),
     };
@@ -125,6 +126,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         sha: need("--sha")?.into(),
         budget: Duration::from_secs(60 * minutes),
         finished,
+        fresh_target: get("--fresh-target").is_some(),
     };
     Ok(if run::run(&mine, &options)? == 0 {
         ExitCode::SUCCESS
