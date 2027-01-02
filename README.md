@@ -24,6 +24,8 @@ The source of truth is deliberately split:
 
 A separate tool, [`workflow-replay`](tools/workflow-replay/README.md), runs the shell steps of a repository's workflows on one machine. Unlike the parity controller it does run target repository code, so it is a crate of its own and the controller never calls it.
 
+[`ci-carrier`](tools/ci-carrier/README.md) runs a public repository's pull request workflows on a carrier repository at one exact commit, and waits for them with one GraphQL request per poll. It is a crate of its own for the same reason.
+
 See [parity job design](docs/PARITY_JOB.md), [policy](policy/contracts.psv), and [nightly workflow](.github/workflows/nightly-parity.yml).
 
 ## Quick start

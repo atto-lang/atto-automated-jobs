@@ -1,0 +1,15 @@
+[package]
+name = "ci-carrier"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Runs a public repository's pull request workflows on another public repository at one exact commit"
+
+# Kept apart from the parity controller, which never runs target repository code.
+[workspace]
+
+[dependencies]
+serde_json = "1"
+serde_yaml_ng = "0.10"
+workflow-replay = { path = "../workflow-replay" }
