@@ -1,5 +1,6 @@
 pub mod expr;
 pub mod java;
+pub mod nightly;
 pub mod plan;
 pub mod report;
 pub mod run;

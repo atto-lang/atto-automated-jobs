@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use std::{collections::HashSet, env, fs, path::Path, process::ExitCode, time::Duration};
-use workflow_replay::{plan, report, run, trigger::PullRequest};
+use workflow_replay::{nightly, plan, report, run, trigger::PullRequest};
 
 const USAGE: &str = "\
 workflow-replay plan --source DIR --out FILE [--skip-workflow NAME]...
@@ -14,6 +14,9 @@ workflow-replay run  --plan FILE --source DIR --repository OWNER/NAME --sha COMM
 workflow-replay finished LOG...      print the jobs that already have a result
 workflow-replay report --source DIR --logs DIR --parts N --issue FILE --run URL --date DAY
                        --comment FILE   update the issue text about failing nightly checks
+workflow-replay nightly --source DIR --repository OWNER/NAME --since TIME --run URL --date DAY
+                        [--skip-workflow NAME]... [--publish]
+                       report the workflows that run each night by themselves
 
 `run` deletes every untracked file in DIR, and the steps may install software.
 It therefore starts only on a GitHub runner, or with --disposable-checkout.";
@@ -44,7 +47,7 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
     while let Some(word) = words.next() {
         let value = if matches!(
             word.as_str(),
-            "--disposable-checkout" | "--fresh-target" | "--strict"
+            "--disposable-checkout" | "--fresh-target" | "--strict" | "--publish"
         ) {
             "yes"
         } else {
@@ -86,6 +89,15 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
             "--date",
             "--comment",
         ],
+        "nightly" => &[
+            "--source",
+            "--repository",
+            "--since",
+            "--run",
+            "--date",
+            "--skip-workflow",
+            "--publish",
+        ],
         _ => return Err(USAGE.into()),
     };
     if let Some((name, _)) = options.iter().find(|(name, _)| !known.contains(name)) {
@@ -94,12 +106,13 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
     let get = |name: &str| options.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
     let need = |name: &str| get(name).ok_or(format!("{name} is missing\n{USAGE}"));
 
+    let skip: Vec<String> = options
+        .iter()
+        .filter(|(n, _)| *n == "--skip-workflow")
+        .map(|(_, v)| v.to_string())
+        .collect();
+
     if command == "plan" {
-        let skip: Vec<String> = options
-            .iter()
-            .filter(|(n, _)| *n == "--skip-workflow")
-            .map(|(_, v)| v.to_string())
-            .collect();
         let changed: Option<Vec<String>> = match get("--changed-files") {
             Some(path) => {
                 let list = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -148,6 +161,29 @@ fn start(args: Vec<String>) -> Result<ExitCode, String> {
         // An empty file means that nothing fails, or that nothing changed.
         for (file, text) in [(issue, new.body), (need("--comment")?, new.comment)] {
             fs::write(file, text.unwrap_or_default()).map_err(|e| format!("{file}: {e}"))?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if command == "nightly" {
+        let workflows = nightly::scheduled(Path::new(need("--source")?), &skip)?;
+        let new = nightly::report(
+            &workflows,
+            need("--repository")?,
+            need("--since")?,
+            need("--run")?,
+            need("--date")?,
+            get("--publish").is_some(),
+        )?;
+        println!("{} scheduled workflows\n", workflows.len());
+        println!(
+            "{}",
+            new.body
+                .as_deref()
+                .unwrap_or("No nightly check is known to fail.")
+        );
+        if let Some(comment) = new.comment {
+            println!("\nNew comment:\n\n{comment}");
         }
         return Ok(ExitCode::SUCCESS);
     }

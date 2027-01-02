@@ -101,6 +101,22 @@ passed. The entry of a job that its own `if:` skips stays too.
 
 Use logs of `--strict` runs: without it, a job whose result is unknown is not reported.
 
+### Workflows that each have their own nightly schedule
+
+`nightly` reads the latest finished run of every workflow with a `schedule` and keeps
+one issue, "Nightly checks are failing on main", with those that fail:
+
+```sh
+workflow-replay nightly --source . --repository atto-lang/atto-source.rs \
+  --since 2027-01-01T00:00:00Z --run URL --date 2027-01-02
+```
+
+It only prints the text. With `--publish` it also creates, updates or closes the issue
+through `gh`, which needs `actions: read` and `issues: write`. A run that GitHub
+cancelled, or refused before any step started, is no result: an earlier failure stays,
+and a daily check without any result since `--since` is listed separately. A passing run
+started by hand on `main` counts too.
+
 ## Output
 
 | Line | Meaning |

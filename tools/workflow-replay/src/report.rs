@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const ENTRY: &str = "- `";
-const SILENT: &str = "**No complete result:** ";
+pub(crate) const SILENT: &str = "**No complete result:** ";
 /// GitHub refuses an issue text of more than 65536 characters.
 const LIMIT: usize = 60_000;
 
@@ -21,6 +21,25 @@ pub struct Results {
     pub complete: bool,
 }
 
+/// What is known after a night, whatever it was read from.
+pub struct Night<'a> {
+    pub passed: BTreeSet<String>,
+    /// Check, the step that failed, and the run that shows it.
+    pub failed: BTreeMap<String, (String, String)>,
+    /// All checks that the repository has now.
+    pub existing: HashSet<String>,
+    /// One line about checks without a result, or nothing. A comment is written when
+    /// this line changes, so it should not hold anything that differs every night.
+    pub silence: String,
+    /// More about the silence, for the issue text only.
+    pub silence_details: String,
+    /// What to say when the silence is over.
+    pub silence_over: &'a str,
+    pub intro: String,
+    pub run: &'a str,
+    pub date: &'a str,
+}
+
 pub struct Report {
     /// The new issue text, or nothing if the issue can be closed.
     pub body: Option<String>,
@@ -29,7 +48,7 @@ pub struct Report {
 }
 
 /// An entry keeps its job name between backticks, so a name cannot contain one.
-fn key(id: &str) -> String {
+pub(crate) fn key(id: &str) -> String {
     id.replace('`', "'")
 }
 
@@ -67,14 +86,6 @@ pub fn update(
     run: &str,
     date: &str,
 ) -> Report {
-    let existing: HashSet<String> = existing.iter().map(|id| key(id)).collect();
-    let before: BTreeMap<String, String> = old
-        .lines()
-        .filter_map(|line| {
-            let id = line.strip_prefix(ENTRY)?.split('`').next()?;
-            Some((id.to_string(), line.to_string()))
-        })
-        .collect();
     let parts: Vec<Option<Results>> = logs.iter().map(|l| l.as_deref().map(results)).collect();
     let silent: Vec<String> = parts
         .iter()
@@ -83,17 +94,58 @@ pub fn update(
         .map(|(i, _)| format!("part {}", i + 1))
         .collect();
 
-    let mut now = before.clone();
-    for part in parts.iter().flatten() {
-        now.retain(|id, _| !part.passed.contains(id));
+    let mut night = Night {
+        passed: BTreeSet::new(),
+        failed: BTreeMap::new(),
+        existing: existing.iter().map(|id| key(id)).collect(),
+        silence: String::new(),
+        silence_details: String::new(),
+        silence_over: "All parts gave a complete result again.",
+        intro: "The nightly run found checks that fail on `main`. This text is updated by \
+            `combined-pr-check.yml`; please do not edit the list.\n\n\
+            A check leaves the list when it passes. The nightly run only repeats checks whose \
+            files changed, so a repaired check can stay here until it runs again.\n"
+            .into(),
+        run,
+        date,
+    };
+    if !silent.is_empty() {
+        night.silence = format!("{SILENT}{} of {}", silent.join(", "), logs.len());
+        night.silence_details = format!(
+            " ([run]({run})). Checks of these parts may not have run, so an earlier entry stays."
+        );
     }
-    for (id, step) in parts.iter().flatten().flat_map(|part| &part.failed) {
+    for part in parts.into_iter().flatten() {
+        night.passed.extend(part.passed);
+        let failed = part.failed.into_iter();
+        night
+            .failed
+            .extend(failed.map(|(id, step)| (id, (step, run.to_string()))));
+    }
+    merge(old, &night)
+}
+
+/// Brings the old issue text up to date.
+pub fn merge(old: &str, night: &Night) -> Report {
+    let Night {
+        silence, run, date, ..
+    } = night;
+    let before: BTreeMap<String, String> = old
+        .lines()
+        .filter_map(|line| {
+            let id = line.strip_prefix(ENTRY)?.split('`').next()?;
+            Some((id.to_string(), line.to_string()))
+        })
+        .collect();
+    let mut now = before.clone();
+    now.retain(|id, _| !night.passed.contains(id));
+    for (id, (step, url)) in &night.failed {
         // Between backticks, so that a name such as `@team` or `#12` stays plain text.
         let step: String = step.chars().filter(|c| *c != '`').take(100).collect();
         now.entry(id.clone())
-            .or_insert_with(|| format!("{ENTRY}{id}`: `{step}`, [since {date}]({run})"));
+            .or_insert_with(|| format!("{ENTRY}{id}`: `{step}`, [since {date}]({url})"));
     }
-    now.retain(|id, _| existing.contains(id));
+    now.retain(|id, _| night.existing.contains(id));
 
     let names = |ids: Vec<&String>| -> String {
         let shown: Vec<String> = ids.iter().take(50).map(|id| format!("- `{id}`")).collect();
@@ -104,11 +156,6 @@ pub fn update(
             String::new()
         };
         shown.join("\n") + &more
-    };
-    let silence = if silent.is_empty() {
-        String::new()
-    } else {
-        format!("{SILENT}{} of {}", silent.join(", "), logs.len())
     };
     let silence_before = old
         .lines()
@@ -132,32 +179,25 @@ pub fn update(
             news.push(format!("**{title}:**\n{}", names(ids)));
         }
     }
-    if silence != silence_before {
+    if *silence != silence_before {
         news.push(if silence.is_empty() {
-            "All parts gave a complete result again.".into()
+            night.silence_over.into()
         } else {
             silence.clone()
         });
     }
     let comment =
         (!news.is_empty()).then(|| format!("[Nightly run]({run})\n\n{}", news.join("\n\n")));
-    if now.is_empty() && silent.is_empty() {
+    if now.is_empty() && silence.is_empty() {
         return Report {
             body: None,
             comment,
         };
     }
 
-    let mut head = "The nightly run found checks that fail on `main`. This text is updated by \
-        `combined-pr-check.yml`; please do not edit the list.\n\n\
-        A check leaves the list when it passes. The nightly run only repeats checks whose \
-        files changed, so a repaired check can stay here until it runs again.\n"
-        .to_string();
+    let mut head = night.intro.clone();
     if !silence.is_empty() {
-        head += &format!(
-            "\n{silence} ([run]({run})). Checks of these parts may not have run, so an \
-             earlier entry stays.\n"
-        );
+        head += &format!("\n{silence}{}\n", night.silence_details);
     }
     let list = |lines: Vec<String>| format!("{head}\n{}\n", lines.join("\n"));
     let mut body = list(now.values().cloned().collect());
