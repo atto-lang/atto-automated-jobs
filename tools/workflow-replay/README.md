@@ -80,6 +80,43 @@ steps:
         --repository atto-lang/atto-source.rs --sha "$COMMIT" --shard ${{ matrix.shard }}/4
 ```
 
+### Reporting failed nightly checks
+
+`report` updates the text of one GitHub issue from the logs of a nightly run. Save the
+output of each part as `part-1.log`, `part-2.log` and so on, then:
+
+```sh
+workflow-replay report --source . --logs logs --parts 8 --issue issue.md \
+  --run "$RUN_URL" --date "$(date -u +%F)" --comment comment.md
+```
+
+`issue.md` holds the current text of the issue, or nothing, and gets the new text. If it
+is empty afterwards, nothing fails and the issue can be closed. `comment.md` says what
+changed and is empty if nothing did.
+
+A nightly run covers only what changed, so an entry stays until the same job (workflow,
+job and matrix values) passes, or no longer exists. A part without a log, one that
+stopped early and one that ran out of time are named in the text and never count as
+passed. The entry of a job that its own `if:` skips stays too.
+
+Use logs of `--strict` runs: without it, a job whose result is unknown is not reported.
+
+### Workflows that each have their own nightly schedule
+
+`nightly` reads the latest finished run of every workflow with a `schedule` and keeps
+one issue, "Nightly checks are failing on main", with those that fail:
+
+```sh
+workflow-replay nightly --source . --repository atto-lang/atto-source.rs \
+  --since 2027-01-01T00:00:00Z --run URL --date 2027-01-02
+```
+
+It only prints the text. With `--publish` it also creates, updates or closes the issue
+through `gh`, which needs `actions: read` and `issues: write`. A run that GitHub
+cancelled, or refused before any step started, is no result: an earlier failure stays,
+and a daily check without any result since `--since` is listed separately. A passing run
+started by hand on `main` counts too.
+
 ## Output
 
 | Line | Meaning |
